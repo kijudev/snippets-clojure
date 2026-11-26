@@ -10,3 +10,12 @@ result
 .nrepl-session
 .nrepl-last
 .nrepl.log
+
+.clj-kondo
+.cpcache
+.lsp
+.nrepl-last
+.nrepl-session
+.nrepl-log
+.rebel-readline-history
+
