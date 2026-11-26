@@ -1,0 +1,12 @@
+.cpcache/
+.nrepl-port
+.portal/
+.lsp/.cache/
+.clj-kondo/.cache/
+.direnv/
+target/
+result
+.rebel_readline_history
+.nrepl-session
+.nrepl-last
+.nrepl.log

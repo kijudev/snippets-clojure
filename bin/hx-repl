@@ -1,0 +1,164 @@
+#!/usr/bin/env bb
+
+;; Tiny nREPL client - the glue between Helix (see .helix/config.toml) and a
+;; running `just repl` / `just nrepl`. Also handy from a shell:
+;;   echo '(+ 1 2)' | hx-repl eval
+;;
+;;   hx-repl form   FILE LINE COL   eval the top-level form at the cursor
+;;                                  (inside (comment ...): the form under it)
+;;   hx-repl eval   [FILE]           eval code from stdin, in FILE's ns
+;;   hx-repl buffer FILE             load the whole file
+;;   hx-repl test   FILE             reload + run the tests for FILE's ns
+;;   hx-repl doc    FILE LINE COL    clojure.repl/doc for the symbol at cursor
+;;   hx-repl last   [FILE]           print the previous result again
+
+(ns hx-repl
+  (:require [babashka.fs :as fs]
+            [bencode.core :as b]
+            [clojure.string :as str]
+            [rewrite-clj.zip :as z]))
+
+
+(defn- find-repl
+  "Walk up from `start` to the nearest .nrepl-port."
+  [start]
+  (loop [dir (fs/absolutize start)]
+    (when dir
+      (let [f (fs/file dir ".nrepl-port")]
+        (if (fs/exists? f)
+          {:port (parse-long (str/trim (slurp f))) :dir (str dir)}
+          (recur (fs/parent dir)))))))
+
+(defn- ->str [v] (if (bytes? v) (String. ^bytes v "UTF-8") v))
+
+(defn- decode [m]
+  (update-vals m #(if (sequential? %) (mapv ->str %) (->str %))))
+
+(defn- send! [port msg]
+  (with-open [s (java.net.Socket. "localhost" (int port))]
+    (let [out (.getOutputStream s)
+          in  (java.io.PushbackInputStream. (.getInputStream s))]
+      (b/write-bencode out msg)
+      (loop [acc []]
+        (let [m   (decode (b/read-bencode in))
+              acc (conj acc m)]
+          (if (some #{"done"} (get m "status")) acc (recur acc)))))))
+
+(defn- session
+  "A persistent server-side session (keeps *1, *e, ...) cached in .nrepl-session."
+  [{:keys [port dir]} fresh?]
+  (let [f (fs/file dir ".nrepl-session")]
+    (or (and (not fresh?) (fs/exists? f) (str/trim (slurp f)))
+        (let [s (get (first (send! port {"op" "clone"})) "new-session")]
+          (spit f s)
+          s))))
+
+(defn- eval! [repl code opts]
+  (let [run #(send! (:port repl)
+                    (merge {"op" "eval" "code" code "session" (session repl %)
+                            "nrepl.middleware.print/print" "cider.nrepl.pprint/pprint"}
+                           opts))
+        res (run false)]
+    (if (some #(some #{"unknown-session"} (get % "status")) res)
+      (run true)                        ; REPL was restarted, get a new session
+      res)))
+
+(defn- render [msgs]
+  (str/join
+   (for [m msgs]
+     (cond
+       (m "out")   (m "out")
+       (m "err")   (m "err")
+       (m "value") (str "=> " (m "value") "\n")
+       (some #{"namespace-not-found"} (m "status")) (str "namespace not found: " (m "ns") "\n")
+       :else       ""))))
+
+(defn- zip-file [file]
+  (z/of-string (slurp file) {:track-position? true}))
+
+(defn- file-ns [file]
+  (or (when (and file (fs/regular-file? file))
+        (some-> (zip-file file)
+                (z/find z/next #(and (= :list (z/tag %)) (= "ns" (some-> % z/down z/string))))
+                z/down z/right z/sexpr str))
+      "user"))
+
+(defn- comment-form? [loc]
+  (and loc (= :list (z/tag loc)) (= "comment" (some-> loc z/down z/string))))
+
+(defn- form-at
+  "Top-level form containing [line col]; inside a (comment ...) block, the child form."
+  [file line col]
+  (loop [loc (z/find-last-by-pos (zip-file file) [line col])]
+    (let [up (some-> loc z/up)]
+      (cond
+        (or (nil? up) (z/whitespace-or-comment? loc)) nil
+        (nil? (z/up up))   loc
+        (and (comment-form? up) (z/left loc)) loc
+        :else              (recur up)))))
+
+(defn- symbol-at [file line col]
+  (let [loc (z/find-last-by-pos (zip-file file) [line col])
+        loc (if (= :list (some-> loc z/tag)) (z/down loc) loc)]
+    (when (and loc (= :token (z/tag loc)) (symbol? (z/sexpr loc)))
+      (z/string loc))))
+
+(defn- ensure-loaded!
+  "Make sure FILE's ns exists in the REPL so forms can be evaluated in it."
+  [repl file ns]
+  (when (and file (fs/regular-file? file) (not= ns "user"))
+    (eval! repl (format "(when-not (find-ns '%s) (load-file %s))" ns (pr-str (str (fs/absolutize file)))) {})))
+
+(defn- run-code [repl file code & [extra label]]
+  (let [ns (file-ns file)]
+    (ensure-loaded! repl file ns)
+    (str ";; " ns "> " (or label (first (str/split-lines (str/trim code)))) "\n"
+         (render (eval! repl code (merge {"ns" ns} extra))))))
+
+(defn- command [repl [cmd file line col]]
+  (let [line (some-> line parse-long)
+        col  (some-> col parse-long)]
+    (case cmd
+      "form"   (if-let [loc (or (form-at file line col)
+                                    (form-at file line (dec col)))] ; cursor on the newline after a form
+                 (let [[l c] (z/position loc)]
+                   (run-code repl file (z/string loc)
+                             {"file" (str (fs/absolutize file)) "line" l "column" c}))
+                 "no form at cursor\n")
+      "eval"   (run-code repl file (slurp *in*))
+      "buffer" (run-code repl nil (format "(load-file %s)" (pr-str (str (fs/absolutize file))))
+                           {} (str "load " file))
+      "doc"    (if-let [sym (symbol-at file line col)]
+                 (run-code repl file (format "(clojure.repl/doc %s)" sym))
+                 "no symbol at cursor\n")
+      "test"   (let [ns      (file-ns file)
+                     test-ns (if (str/ends-with? ns "-test") ns (str ns "-test"))]
+                 (run-code repl nil
+                           (format "(do (load-file %s) (require '%s :reload) (clojure.test/run-tests '%s))"
+                                   (pr-str (str (fs/absolutize file))) test-ns test-ns)
+                           {} (str "run-tests " test-ns))))))
+
+(defn -main [& [cmd file :as args]]
+  (let [start (if (and file (fs/exists? file)) (fs/parent (fs/absolutize file)) ".")
+        repl  (find-repl start)]
+    (cond
+      (not (#{"form" "eval" "buffer" "doc" "test" "last"} cmd))
+      (println "usage: hx-repl form|eval|buffer|doc|test|last FILE [LINE COL]")
+
+      (nil? repl)
+      (println "No REPL running here — start one with: just repl <project>")
+
+      (= cmd "last")
+      (let [f (fs/file (:dir repl) ".nrepl-last")]
+        (print (if (fs/exists? f) (slurp f) "nothing evaluated yet\n")))
+
+      :else
+      (let [out (try (command repl args)
+                     (catch java.net.ConnectException _
+                       "REPL not reachable (stale .nrepl-port?) — restart: just repl <project>\n"))]
+        (spit (fs/file (:dir repl) ".nrepl-last") out)
+        (spit (fs/file (:dir repl) ".nrepl.log") (str out "\n") :append true)
+        (print out)))
+    (flush)))
+
+(apply -main *command-line-args*)

@@ -1,0 +1,18 @@
+[keys.normal."\\"]
+e = [
+    ":update",
+    ":sh hx-repl form %{buffer_name} %{cursor_line} %{cursor_column}",
+]
+
+s = [":pipe-to hx-repl eval %{buffer_name}", ":sh hx-repl last %{buffer_name}"]
+b = [":update", ":sh hx-repl buffer %{buffer_name}"]
+t = [":update", ":sh hx-repl test %{buffer_name}"]
+d = ":sh hx-repl doc %{buffer_name} %{cursor_line} %{cursor_column}"
+l = ":sh hx-repl last %{buffer_name}"
+
+[keys.select."\\"]
+s = [
+    ":pipe-to hx-repl eval %{buffer_name}",
+    ":sh hx-repl last %{buffer_name}",
+    "normal_mode",
+]
