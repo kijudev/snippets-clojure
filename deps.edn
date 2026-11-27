@@ -1,0 +1,16 @@
+;; No libraries here on purpose. The aliases only add REPL tooling.
+;; Libraries for the snippets in src/libs are loaded at runtime with add-lib.
+{:paths ["src"]
+
+ :aliases
+ {;; terminal prompt + nREPL server in the same JVM (editors use .nrepl-port)
+  :repl
+  {:extra-deps {nrepl/nrepl                {:mvn/version "1.8.0"}
+                com.bhauman/rebel-readline {:mvn/version "0.1.11"}}
+   :main-opts  ["-e" "(require 'nrepl.server) (let [s (nrepl.server/start-server)] (spit \".nrepl-port\" (:port s)) (.addShutdownHook (Runtime/getRuntime) (Thread. #(clojure.java.io/delete-file \".nrepl-port\" true))) (println \"nREPL on port\" (:port s)))"
+                "-m" "rebel-readline.main"]}
+
+  ;; headless nREPL server only
+  :nrepl
+  {:extra-deps {nrepl/nrepl {:mvn/version "1.8.0"}}
+   :main-opts  ["-m" "nrepl.cmdline"]}}}

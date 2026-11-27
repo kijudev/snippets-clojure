@@ -1,3 +1,0 @@
-{;; dev/user.clj refers REPL helpers for interactive use only
- :config-in-ns {user {:linters {:unused-namespace    {:level :off}
-                                :unused-referred-var {:level :off}}}}}

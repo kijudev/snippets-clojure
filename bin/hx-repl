@@ -56,7 +56,7 @@
 (defn- eval! [repl code opts]
   (let [run #(send! (:port repl)
                     (merge {"op" "eval" "code" code "session" (session repl %)
-                            "nrepl.middleware.print/print" "cider.nrepl.pprint/pprint"}
+                            "nrepl.middleware.print/print" "nrepl.util.print/pprint"}
                            opts))
         res (run false)]
     (if (some #(some #{"unknown-session"} (get % "status")) res)
@@ -146,7 +146,7 @@
       (println "usage: hx-repl form|eval|buffer|doc|test|last FILE [LINE COL]")
 
       (nil? repl)
-      (println "No REPL running here — start one with: just repl <project>")
+      (println "No REPL running here — start one with: just repl")
 
       (= cmd "last")
       (let [f (fs/file (:dir repl) ".nrepl-last")]
@@ -155,7 +155,7 @@
       :else
       (let [out (try (command repl args)
                      (catch java.net.ConnectException _
-                       "REPL not reachable (stale .nrepl-port?) — restart: just repl <project>\n"))]
+                       "REPL not reachable (stale .nrepl-port?) — restart: just repl\n"))]
         (spit (fs/file (:dir repl) ".nrepl-last") out)
         (spit (fs/file (:dir repl) ".nrepl.log") (str out "\n") :append true)
         (print out)))
